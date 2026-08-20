@@ -1,0 +1,28 @@
+.venv*/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+build/
+dist/
+*.egg-info/
+
+# GPU/compiler artifacts
+*.ncu-rep
+*.nsys-rep
+*.sqlite
+*.hatchet
+*.ttgir
+*.ttir
+*.llir
+*.ptx
+.triton/
+
+# Generated benchmark results and third-party teaching repos
+artifacts/**
+!artifacts/.gitkeep
+materials/**
+!materials/README.md

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Triton Course Coach"
+  short_description: "Guide hands-on Triton quests with evidence gates"
+  default_prompt: "Use $triton-course-coach to continue my next Triton course quest."

@@ -1,289 +1,70 @@
-# Triton 算子学习项目
+# Triton × AI Infra 求职训练营
 
-本项目提供了一套精简的 Triton 学习代码，帮助你掌握 GPU 算子开发的核心技术。
+这不是“看完一套视频”的课程，而是一条可验证的工程训练路径：写 kernel、证明正确、测出瓶颈、接进推理系统、把结果变成开源贡献和简历证据。
 
-## 📁 项目结构
+> 当前课程快照：2026-08-20；面向有 Python/工程基础、刚进入 AI Infra 的学习者。主线 24 周，每周 12–15 小时，约 300 小时。若每周只有 6–8 小时，保持顺序并把周期拉长，不要压缩实验。
 
-```
-Triton/
-├── 01_vector_add.py              # 向量加法 - Triton 入门
-├── 02_matrix_multiplication.py   # 矩阵乘法 - 分块计算
-├── 03_softmax.py                 # Softmax - 归约操作
-├── 04_layer_norm.py              # Layer Normalization - 复杂算子
-├── 05_fused_attention.py         # Flash Attention - 算子融合
-├── run_all_tests.py              # 一键运行所有测试
-└── README.md                     # 项目说明
-```
+## 先做这三步
 
----
+1. 阅读 [本机环境与安装路线](docs/01-environment.md)。本机 WSL GPU 桥接目前会卡死，先修 P0；不要在现有 `base` Conda 环境继续叠包。
+2. 即使 GPU 尚未修好，也可立即完成纯 Python 的 [Lab 00](labs/lab00_addressing/README.md)，然后拉取无 GPU 可运行的 Triton Puzzles。
+3. 先执行 [前 7 天计划](docs/00-first-7-days.md)，再沿 [24 周课程地图](docs/02-curriculum.md) 前进；每周只有通过 gate 才进入下一周。
 
-## 📚 代码详解
-
-### 01_vector_add.py - 向量加法
-
-**学习要点：**
-- `@triton.jit` 装饰器的基本使用
-- `tl.program_id()` 获取当前 block ID
-- `tl.load` / `tl.store` 内存读写操作
-- `mask` 防止内存越界访问
-- kernel 启动语法 `kernel[grid](...)`
-
-**核心逻辑：**
-```python
-pid = tl.program_id(0)                          # 获取当前 block 编号
-block_start = pid * BLOCK_SIZE                  # 计算起始位置
-offsets = block_start + tl.arange(0, BLOCK_SIZE) # 生成偏移数组
-mask = offsets < n_elements                     # 越界保护
-x = tl.load(x_ptr + offsets, mask=mask)         # 加载数据
+```powershell
+python scripts/doctor.py
+python -m pytest tests labs/lab00_addressing/test_solution.py --impl solution -q
+python scripts/fetch_materials.py triton-puzzles
 ```
 
-**适用场景：** 逐元素操作（element-wise），如 ReLU、Dropout、Scale 等
-
----
-
-### 02_matrix_multiplication.py - 矩阵乘法
-
-**学习要点：**
-- 2D grid 启动 kernel (`program_id(0)` 和 `program_id(1)`)
-- 分块（Tiling）技术减少内存访问
-- `tl.dot()` 矩阵乘法指令
-- 步长（stride）处理非连续内存
-
-**核心逻辑：**
-```python
-pid_m = tl.program_id(0)    # block 在行维度的坐标
-pid_n = tl.program_id(1)    # block 在列维度的坐标
-
-# 分块循环：外层遍历 K 维度
-for k in range(0, K, BLOCK_K):
-    a = tl.load(a_ptrs, mask=a_mask)  # 加载 A 的 block
-    b = tl.load(b_ptrs, mask=b_mask)  # 加载 B 的 block
-    acc += tl.dot(a, b)                # 矩阵乘法累加
-```
-
-**适用场景：** 矩阵运算、线性层、卷积等计算密集型操作
-
----
-
-### 03_softmax.py - Softmax
-
-**学习要点：**
-- Online Softmax 算法（数值稳定性）
-- 多轮遍历数据（先求 max，再求和）
-- 归约操作 `tl.max()` / `tl.sum()`
-- 行级并行处理
-
-**核心逻辑：**
-```python
-# 第一轮：求最大值（防止 exp 溢出）
-for block_start in range(0, n_cols, BLOCK_SIZE):
-    x = tl.load(row_start_ptr + offsets, mask=mask)
-    m_i = tl.maximum(m_i, tl.max(x, axis=0))
-
-# 第二轮：计算 exp(x - max) 的和
-for block_start in range(0, n_cols, BLOCK_SIZE):
-    z = tl.exp(x - m_i)
-    l_i += tl.sum(z, axis=0)
-
-# 第三轮：计算 softmax 结果
-output = tl.exp(x - m_i) / l_i
-```
-
-**适用场景：** 注意力机制、分类输出、概率分布计算
-
----
-
-### 04_layer_norm.py - Layer Normalization
-
-**学习要点：**
-- 均值和方差的在线计算
-- 融合多个操作到一个 kernel
-- 可学习参数（weight、bias）的处理
-- 保存中间结果供反向传播使用
-
-**核心逻辑：**
-```python
-# 公式：y = (x - mean) / sqrt(var + eps) * weight + bias
-
-# Step 1: 计算均值
-_mean = tl.sum(x) / N
-
-# Step 2: 计算方差
-_var = tl.sum((x - _mean) ** 2) / N
-
-# Step 3: 归一化 + 仿射变换
-rstd = 1 / tl.sqrt(_var + eps)
-output = (x - _mean) * rstd * weight + bias
-```
-
-**适用场景：** Transformer 层归一化、Batch Normalization、RMSNorm 等
-
----
-
-### 05_fused_attention.py - Flash Attention（简化版）
-
-**学习要点：**
-- 算子融合减少内存访问（HBM 瓶颈）
-- Q/K/V 矩阵的分块计算
-- Softmax 与矩阵乘法的融合
-- Online softmax in attention
-
-**核心逻辑：**
-```python
-# 外层：遍历 K,V 的 block
-for start_n in range(0, N, BLOCK_N):
-    k = tl.load(k_ptrs)  # 加载 K block
-    v = tl.load(v_ptrs)  # 加载 V block
-    
-    # 计算 S = Q @ K^T
-    s = tl.dot(q, k.T)
-    
-    # Online softmax
-    m_new = tl.maximum(m, tl.max(s))
-    p = tl.exp(s - m_new)
-    
-    # 更新输出
-    acc = acc * tl.exp(m - m_new) + tl.dot(p, v)
-    m = m_new
-```
-
-**适用场景：** Transformer 注意力机制、大模型推理加速
-
----
-
-## 🚀 快速开始
-
-### 1. 环境要求
+WSL GPU 修好并把仓库放进 WSL ext4 后：
 
 ```bash
-# Python 3.9+
-# PyTorch 2.0+ (CUDA版本)
-# Triton 3.0+
+bash scripts/bootstrap_wsl.sh
+python -m pytest -q
 ```
 
-### 2. 运行单个示例
+CPU 课程依赖由 `uv.lock` 固定；bootstrap 再从 PyTorch 官方 CUDA 13.0 index 安装 `torch==2.13.0`，并用真实 Triton compile/launch smoke test 做最终兼容性 gate。
 
-```bash
-# 向量加法
-python 01_vector_add.py
+## 训练营的五条规则
 
-# 矩阵乘法
-python 02_matrix_multiplication.py
+1. **正确性先于性能。** 随机 shape、尾块、dtype、非连续输入、数值稳定性都要有测试。
+2. **性能结论必须可复现。** 固定环境、warmup、原始样本、p20/median/p80、显式 baseline、冷/热启动分开。
+3. **microbenchmark 不等于业务收益。** 最终要落到 TTFT、TPOT、吞吐、goodput、显存或成本。
+4. **每次优化都写假设。** profile → 最大 limiter → 一次改动 → 重新测量；不要凭感觉堆参数。
+5. **公开证据比“熟悉”两个字值钱。** 代码、测试、benchmark、profile、设计文档、review 记录和上游 PR 才能进入简历。
 
-# 其他示例类似...
+## 你最终要交付什么
+
+- `KernelForge`：6–8 个 transformer 常用 Triton kernels，含 PyTorch reference、property tests、benchmark、Nsight 分析和 `torch.compile` 集成。
+- `ServingLab`：可解释 continuous batching、KV block 管理与调度权衡的小型推理系统实验；能测 TTFT/TPOT/goodput。
+- `vLLM Impact`：至少完成一次真实 issue 复现并提交 1 个 review-ready PR；目标是被上游接受，理想组合是 1 个测试/benchmark PR + 1 个 kernel/perf PR。合并时间由维护者决定，不作为不可控的毕业硬门槛。
+- 一份硬件可复现的性能报告、一场 15 分钟技术讲解、一个经过 mock interview 的系统设计方案。
+
+这些产物与当前岗位要求的映射见 [能力矩阵与简历路线](docs/04-career-portfolio.md)，vLLM 的切入方式见 [开源贡献 playbook](docs/05-vllm-contribution.md)。
+
+## 目录
+
+```text
+coursekit/      可测试的性能计算辅助代码
+docs/           课程、环境、资料、求职与贡献指南
+labs/           小步实验；starter 与 reference solution 分开
+projects/       三个作品集项目的规格与验收门槛
+scripts/        环境诊断、教材快照和安装脚本
+templates/      benchmark、设计、PR 与简历证据模板
+artifacts/      你生成的日志、原始 benchmark 与 profiler 报告（默认不入库）
+results/        精选的小型报告、图和聚合数据（进入作品集 Git）
+materials/      固定上游提交的教材缓存（默认不入库）
 ```
 
-### 3. 运行所有测试
+## 一点点游戏感
 
-```bash
-python run_all_tests.py
-```
+- 每个 lab 是一个 Quest；通过测试得 10 XP，可信 benchmark 得 10 XP，200 字复盘得 5 XP。
+- 每阶段有一次 Boss Fight：从空文件实现、profile、解释，不看答案。
+- 100/250/450/700/1000 XP 分别解锁 `Tile Scout`、`Bandwidth Ranger`、`Kernel Smith`、`Serving Navigator`、`Infra Builder`。
+- XP 只奖励证据，不奖励“看过”。卡住并写出高质量故障报告，同样有 5 XP——真实 infra 工作就是这样。
 
----
+仓库还自带项目 skill `$triton-course-coach`。在 Codex 中说“用 `$triton-course-coach` 继续下一关”，它会读取当前 lab/gate，用逐级提示辅导、守住 correctness/benchmark 证据门槛，并按真实产物结算 XP；不会默认把 solution 直接贴出来。
 
-## 🎓 学习路径
+## 对目标的现实校准
 
-| 阶段 | 文件 | 难度 | 学习重点 |
-|------|------|------|----------|
-| 1 | `01_vector_add.py` | ⭐ | Kernel 基本结构、内存访问 |
-| 2 | `02_matrix_multiplication.py` | ⭐⭐ | 2D grid、分块计算 |
-| 3 | `03_softmax.py` | ⭐⭐ | 归约操作、数值稳定性 |
-| 4 | `04_layer_norm.py` | ⭐⭐⭐ | 多步计算、参数处理 |
-| 5 | `05_fused_attention.py` | ⭐⭐⭐⭐ | 算子融合、内存优化 |
-
----
-
-## 🔧 核心 API 速查
-
-| API | 说明 | 示例 |
-|-----|------|------|
-| `@triton.jit` | JIT 编译装饰器 | `@triton.jit def kernel(...)` |
-| `tl.program_id(axis)` | 获取当前 block ID | `pid = tl.program_id(0)` |
-| `tl.arange(start, end)` | 创建索引数组 | `offsets = tl.arange(0, 1024)` |
-| `tl.load(ptr, mask)` | 加载数据 | `x = tl.load(ptr + offsets, mask=mask)` |
-| `tl.store(ptr, val, mask)` | 存储数据 | `tl.store(ptr + offsets, x, mask=mask)` |
-| `tl.dot(a, b)` | 矩阵乘法 | `c = tl.dot(a, b)` |
-| `tl.max(x, axis)` | 最大值归约 | `m = tl.max(x, axis=0)` |
-| `tl.sum(x, axis)` | 求和归约 | `s = tl.sum(x, axis=0)` |
-| `tl.exp(x)` | 指数函数 | `y = tl.exp(x)` |
-| `triton.cdiv(a, b)` | 向上取整除法 | `n = triton.cdiv(100, 32)  # 4` |
-
----
-
-## 💡 编程模式
-
-### 1. 基本 Kernel 结构
-
-```python
-@triton.jit
-def my_kernel(input_ptr, output_ptr, n_elements, BLOCK_SIZE: tl.constexpr):
-    # 1. 获取当前 block 的坐标
-    pid = tl.program_id(0)
-    
-    # 2. 计算当前 block 负责的数据范围
-    block_start = pid * BLOCK_SIZE
-    offsets = block_start + tl.arange(0, BLOCK_SIZE)
-    
-    # 3. 创建 mask 防止越界
-    mask = offsets < n_elements
-    
-    # 4. 加载数据
-    x = tl.load(input_ptr + offsets, mask=mask)
-    
-    # 5. 计算
-    y = x * 2  # 你的计算逻辑
-    
-    # 6. 存储结果
-    tl.store(output_ptr + offsets, y, mask=mask)
-```
-
-### 2. Kernel 启动
-
-```python
-# 计算 grid 大小
-grid = lambda meta: (triton.cdiv(n_elements, meta['BLOCK_SIZE']),)
-
-# 启动 kernel
-my_kernel[grid](input, output, n_elements, BLOCK_SIZE=1024)
-```
-
----
-
-## 🛠️ 调试技巧
-
-### 1. 使用 device_print
-
-```python
-@triton.jit
-def kernel(...):
-    pid = tl.program_id(0)
-    if pid == 0:  # 只在第一个 block 打印
-        tl.device_print("debug:", x)
-```
-
-### 2. 小数据验证
-
-```python
-# 先用小数据测试
-x = torch.randn(16, device='cuda')
-triton_result = my_kernel(x)
-torch_result = x * 2  # 参考实现
-assert torch.allclose(triton_result, torch_result)
-```
-
-### 3. 对比 PyTorch
-
-所有示例都包含与 PyTorch 的性能对比和精度验证。
-
----
-
-## 📖 推荐资源
-
-- [Triton 官方文档](https://triton-lang.org/)
-- [Triton GitHub](https://github.com/triton-lang/triton)
-- [Flash Attention 论文](https://arxiv.org/abs/2205.14135)
-- [CUDA Programming Guide](https://docs.nvidia.com/cuda/cuda-c-programming-guide/)
-
----
-
-Happy Coding! 🚀
+24 周可以把你从新手带到“有强作品集、能应对初中级 AI Infra/Kernels 面试并能向 vLLM 贡献”的状态；它不能诚实地保证你自动具备多年生产事故、数千卡集群或特定公司内部栈经验。课程用云端限时实验、开源 review 和系统设计补齐可模拟的部分，并明确留下需要在工作中积累的边界。

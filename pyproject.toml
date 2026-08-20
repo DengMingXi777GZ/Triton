@@ -1,0 +1,36 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "triton-infra-camp"
+version = "0.1.0"
+description = "A job-oriented, hands-on Triton and AI inference infrastructure curriculum"
+readme = "README.md"
+requires-python = ">=3.10,<3.15"
+dependencies = []
+
+[project.optional-dependencies]
+course = [
+  "numpy>=2.0",
+  "pytest>=8.3",
+]
+quality = [
+  "ruff>=0.9",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["coursekit"]
+
+[tool.pytest.ini_options]
+addopts = "-ra"
+testpaths = ["tests", "labs"]
+python_files = ["test_*.py"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+extend-exclude = ["artifacts", "materials"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
